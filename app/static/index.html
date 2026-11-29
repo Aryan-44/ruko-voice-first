@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5efe3">
+  <title>Ruko — pause before you pay</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath fill='%23b3261e' d='M21 3h22l18 18v22L43 61H21L3 43V21z'/%3E%3Crect x='16' y='27' width='32' height='10' rx='3' fill='white'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="banner" class="banner" role="status" hidden></div>
+
+  <header class="top">
+    <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><path d="M21 3h22l18 18v22L43 61H21L3 43V21z"/><rect x="16" y="27" width="32" height="10" rx="3"/></svg>
+    <div class="brand">
+      <div class="wordmark">Ruko</div>
+      <div id="tagline" class="tagline">Stop. Check before you pay.</div>
+    </div>
+    <button id="langChip" class="chip-lang" hidden aria-label="Change language"></button>
+  </header>
+
+  <main>
+    <!-- 1. Language -->
+    <section id="screen-lang" class="screen" aria-labelledby="chooseLang">
+      <h1 id="chooseLang">Choose your language</h1>
+      <div class="lang-grid" id="langGrid"></div>
+      <p class="fine" id="sttStatus"></p>
+    </section>
+
+    <!-- 2. Intro -->
+    <section id="screen-intro" class="screen" hidden>
+      <p id="introText" class="lead"></p>
+      <label class="field">
+        <span id="familyLabel"></span>
+        <input id="familyInput" type="tel" inputmode="numeric" autocomplete="off" placeholder="9876543210">
+        <small id="familyHint"></small>
+      </label>
+      <p id="lastCheck" class="fine" hidden></p>
+      <button id="startBtn" class="btn primary big"></button>
+      <button id="sampleBtn" class="btn ghost big"></button>
+      <p id="privacyNote" class="fine"></p>
+    </section>
+
+    <!-- 3. Question -->
+    <section id="screen-q" class="screen" hidden>
+      <p id="sampleBadge" class="badge" hidden></p>
+      <div class="progress" aria-hidden="true"><i></i><i></i><i></i></div>
+      <p id="qLabel" class="eyebrow"></p>
+      <h2 id="qText" class="question" aria-live="polite"></h2>
+
+      <div class="voice-row">
+        <button id="micBtn" class="mic" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V22h2v-3.08A7 7 0 0 0 19 12z"/></svg>
+          <span id="micLabel"></span>
+        </button>
+        <button id="replayBtn" class="btn ghost"></button>
+      </div>
+      <p id="status" class="status" role="status"></p>
+
+      <div id="readback" class="readback" hidden>
+        <p><span id="heardLabel"></span> <q id="heardText"></q></p>
+        <p id="isRight" class="strong"></p>
+        <div class="yn">
+          <button id="yesBtn" class="btn primary"></button>
+          <button id="noBtn" class="btn"></button>
+        </div>
+      </div>
+
+      <form id="typeForm" class="typeform">
+        <label for="typeInput" id="typeLabel"></label>
+        <div class="typerow">
+          <input id="typeInput" type="text" autocomplete="off">
+          <button class="btn" type="submit" id="typeSend"></button>
+        </div>
+      </form>
+
+      <p id="tapHint" class="eyebrow"></p>
+      <div id="chips" class="chips" role="group"></div>
+
+      <button id="nextBtn" class="btn primary big" disabled></button>
+    </section>
+
+    <!-- 4. Result -->
+    <section id="screen-result" class="screen" hidden>
+      <div id="verdict" class="verdict" role="alert" tabindex="-1">
+        <div id="verdictTitle" class="verdict-title"></div>
+        <p id="verdictText" class="verdict-text"></p>
+      </div>
+      <div class="why">
+        <p id="whyLabel" class="eyebrow"></p>
+        <ul id="whyList"></ul>
+      </div>
+      <div class="say" id="sayBox">
+        <p id="sayTitle" class="eyebrow"></p>
+        <p id="sayLine" class="sayline"></p>
+        <p id="sayRemember" class="fine"></p>
+      </div>
+      <div class="actions">
+        <button id="replayResult" class="btn"></button>
+        <a id="alertFamily" class="btn primary" target="_blank" rel="noopener"></a>
+      </div>
+      <details class="report" open>
+        <summary id="reportTitle"></summary>
+        <p id="reportBody"></p>
+        <p id="alreadySent" class="strong"></p>
+        <div class="actions">
+          <a id="call1930" class="btn danger" href="tel:1930"></a>
+          <a id="reportSite" class="btn" href="https://cybercrime.gov.in" target="_blank" rel="noopener">cybercrime.gov.in</a>
+        </div>
+      </details>
+      <button id="againBtn" class="btn ghost"></button>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <button id="callFamily" class="btn call" hidden></button>
+    <p id="disclaimer" class="fine"></p>
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

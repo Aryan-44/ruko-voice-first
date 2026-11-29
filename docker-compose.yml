@@ -1,0 +1,12 @@
+services:
+  ruko:
+    build: .
+    ports:
+      - "8000:8000"
+    # Works with no .env file. Optional keys are read from your shell or an .env file.
+    environment:
+      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
+      SARVAM_STT_MODEL: ${SARVAM_STT_MODEL:-}
+      SARVAM_TTS_MODEL: ${SARVAM_TTS_MODEL:-}
+      SARVAM_TTS_SPEAKER: ${SARVAM_TTS_SPEAKER:-}
+    restart: unless-stopped

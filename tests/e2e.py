@@ -88,7 +88,7 @@ with sync_playwright() as p:
     check("Hindi STOP title", page.locator("#verdictTitle").inner_text() == "रुको!")
     page.screenshot(path=f"{SHOTS}/s6_stop_hi.png", full_page=True)
     ls = page.evaluate("localStorage.getItem('ruko:last')")
-    check("only last verdict stored", ls and '"verdict":"STOP"' in ls and page.evaluate("localStorage.length") == 1)
+    check("verdict and preferences stored without transcripts", ls and '"verdict":"STOP"' in ls and page.evaluate("localStorage.length") == 3 and not page.evaluate("localStorage.getItem('ruko:last').includes('CBI')"))
 
     # --- Telugu + Tamil render, no raw keys
     for label in ["తెలుగు", "தமிழ்"]:
@@ -115,6 +115,10 @@ with sync_playwright() as p:
     page.locator("#startBtn").click()
     check("sample flag cleared by Start", page.evaluate("window.__ruko.state.sample") is False and page.locator("#sampleBadge").is_hidden())
     page.evaluate("speechSynthesis.cancel()")
+    page.reload()
+    page.wait_for_selector("#screen-intro:not([hidden])")
+    check("language and family phone persist", page.evaluate("localStorage.getItem('ruko:lang')") == "en" and page.locator("#familyInput").input_value() == "919876543210")
+    check("only preferences and verdict are stored", page.evaluate("['ruko:lang', 'ruko:family', 'ruko:last'].every(k => localStorage.getItem(k) !== null) && localStorage.length === 3"))
 
     # --- unsupported-browser banner
     ctx2 = b.new_context(viewport={"width": 390, "height": 844})
@@ -124,6 +128,11 @@ with sync_playwright() as p:
     check("Chrome banner when no SpeechRecognition", "Chrome" in pg2.locator("#banner").inner_text())
     pg2.get_by_role("button", name="English").click(); pg2.locator("#startBtn").click()
     check("mic hidden, tapping still works", pg2.locator("#micBtn").is_hidden() and pg2.locator("#chips .chip").count() == 4)
+    for _ in range(3):
+        pg2.locator('.chip[data-signal="none"]').click()
+        pg2.locator("#nextBtn").click()
+    pg2.wait_for_selector("#screen-result:not([hidden])")
+    check("WhatsApp action hidden without a configured phone", pg2.locator("#alertFamily").is_hidden() and not pg2.locator("#alertFamily").get_attribute("href"))
 
     # --- server voice fallback (mocked Sarvam): Telugu has no on-device voice here, so Ruko should call /api/tts
     import base64, struct, json as _json

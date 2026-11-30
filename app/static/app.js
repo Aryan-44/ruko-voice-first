@@ -18,6 +18,10 @@ const state = {
   token: 0,               // bumps whenever the screen changes; stale async work stops
   speaking: false,
   listening: false,
+  processing: false,
+  processingSession: null,
+  listenGeneration: 0,
+  listenTimer: null,
   awaiting: null,         // 'answer' | 'yesno' | null
   pendingText: '',
   pendingSignals: new Set(),
@@ -167,14 +171,24 @@ function speak(text) {
 }
 
 // ---------- speech in ----------
-function clearSilence() { state.timers.forEach(clearTimeout); state.timers = []; $('#callFamily').classList.remove('pulse'); }
+function clearSilence() {
+  state.timers.forEach(clearTimeout);
+  state.timers = [];
+  $('#callFamily').classList.remove('pulse');
+}
 
 function startSilenceTimers(repeatFn) {
   clearSilence();
   const tok = state.token;
-  // 6s of silence: say it again.  12s: highlight "Call my family".
+  // Keep the reminder, family prompt, and 15-second listening limit on one timeline.
   state.timers.push(setTimeout(() => { if (tok === state.token && state.awaiting) repeatFn(); }, 6000));
   state.timers.push(setTimeout(() => { if (tok === state.token) $('#callFamily').classList.add('pulse'); }, 12000));
+  state.timers.push(setTimeout(() => {
+    if (tok === state.token && state.awaiting) {
+      stopListening();
+      enterTapOnly();
+    }
+  }, 15000));
 }
 
 function setMic(on) {
@@ -187,6 +201,11 @@ function setMic(on) {
 
 let rec = null;
 function stopListening() {
+  state.listenGeneration++;
+  state.processing = false;
+  state.processingSession = null;
+  if (state.listenTimer) clearTimeout(state.listenTimer);
+  state.listenTimer = null;
   if (rec) {
     rec.onresult = rec.onerror = rec.onend = null;
     try { rec.abort(); } catch {}
@@ -197,9 +216,20 @@ function stopListening() {
 }
 
 let mediaStop = null;
-async function listenServer(onResult, ms) {
+async function listenServer(onResult, ms, session) {
+  let stream;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      state.voiceMode = 'none';
+      notice(t('chromeBanner'));
+      enterTapOnly();
+      return;
+    }
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (session !== state.listenGeneration) {
+      stream.getTracks().forEach((tr) => tr.stop());
+      return;
+    }
     const mr = new MediaRecorder(stream);
     const chunks = [];
     let cancelled = false;
@@ -207,8 +237,12 @@ async function listenServer(onResult, ms) {
     mr.onstop = async () => {
       stream.getTracks().forEach((tr) => tr.stop());
       setMic(false);
-      mediaStop = null;
+      if (mediaStop === stop) mediaStop = null;
+      if (state.listenTimer) clearTimeout(state.listenTimer);
+      state.listenTimer = null;
       if (cancelled) return;
+      state.processing = true;
+      state.processingSession = session;
       notice('…');
       try {
         const fd = new FormData();
@@ -217,21 +251,45 @@ async function listenServer(onResult, ms) {
         const r = await fetch('/api/stt', { method: 'POST', body: fd });
         if (!r.ok) throw new Error(String(r.status));
         const { transcript } = await r.json();
+        if (session !== state.listenGeneration) return;
         notice('');
         onResult(transcript || '', 1);
-      } catch { notice(t('networkErr')); enterTapOnly(); }
+      } catch {
+        if (session !== state.listenGeneration) return;
+        notice(t('networkErr'));
+        enterTapOnly();
+      } finally {
+        if (state.processingSession === session) {
+          state.processing = false;
+          state.processingSession = null;
+        }
+      }
     };
-    mediaStop = (cancel) => { cancelled = !!cancel; if (mr.state !== 'inactive') mr.stop(); };
+    const stop = (cancel) => {
+      cancelled = !!cancel;
+      if (mr.state !== 'inactive') mr.stop();
+    };
+    mediaStop = stop;
     mr.start(); setMic(true);
-    setTimeout(() => mediaStop && mediaStop(false), ms);
-  } catch { state.micBlocked = true; notice(t('micBlocked')); enterTapOnly(); }
+    state.listenTimer = setTimeout(() => {
+      if (session === state.listenGeneration && mediaStop === stop) stop(false);
+    }, Math.min(ms, 15000));
+  } catch (error) {
+    stream?.getTracks().forEach((tr) => tr.stop());
+    if (session !== state.listenGeneration) return;
+    const denied = error?.name === 'NotAllowedError' || error?.name === 'SecurityError';
+    state.micBlocked = denied;
+    notice(denied ? t('micBlocked') : t('networkErr'));
+    enterTapOnly();
+  }
 }
 
 function listen(mode, onResult) {
-  if (state.voiceMode === 'none' || state.micBlocked || state.speaking || state.tapOnly && mode === 'answer') return;
+  if (state.voiceMode === 'none' || state.micBlocked || state.speaking || state.listening || state.processing || state.tapOnly && mode === 'answer') return;
   stopListening();
+  const session = state.listenGeneration;
   state.awaiting = mode;
-  if (state.voiceMode === 'server') return listenServer(onResult, mode === 'yesno' ? 3000 : 7000);
+  if (state.voiceMode === 'server') return listenServer(onResult, mode === 'yesno' ? 3000 : 7000, session);
   rec = new SR();
   rec.lang = code();
   rec.interimResults = false;
@@ -239,6 +297,7 @@ function listen(mode, onResult) {
   rec.continuous = false;
   let got = false;
   rec.onresult = (e) => {
+    if (session !== state.listenGeneration) return;
     got = true;
     const r = e.results[0][0];
     stopListening();
@@ -246,21 +305,47 @@ function listen(mode, onResult) {
     onResult(r.transcript, r.confidence);
   };
   rec.onerror = (e) => {
+    if (session !== state.listenGeneration) return;
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
       state.micBlocked = true; notice(t('micBlocked')); enterTapOnly();
     } else if (e.error === 'network' || e.error === 'language-not-supported') {
-      if (state.cfg.stt_available) { state.voiceMode = 'server'; return; }
-      state.micBlocked = true; notice(t('networkErr')); enterTapOnly();
+      stopListening();
+      if (state.cfg.stt_available) {
+        state.voiceMode = 'server';
+        listen(mode, onResult);
+        return;
+      }
+      notice(t('networkErr'));
+      enterTapOnly();
+    } else {
+      notice(e.error === 'audio-capture' ? t('micBlocked') : t('tapOnly'));
+      enterTapOnly();
     }
   };
   rec.onend = () => {
+    if (session !== state.listenGeneration) return;
     setMic(false);
-    // Chrome ends a session after a few silent seconds: quietly start another until the timers act.
-    if (!got && state.awaiting === mode && !state.speaking && !state.micBlocked) {
-      setTimeout(() => state.awaiting === mode && !state.listening && listen(mode, onResult), 250);
+    if (state.listenTimer) clearTimeout(state.listenTimer);
+    state.listenTimer = null;
+    if (!got && state.awaiting === mode && !state.micBlocked) {
+      notice(t('tapOnly'));
     }
   };
-  try { rec.start(); setMic(true); } catch {}
+  try {
+    rec.start();
+    setMic(true);
+    state.listenTimer = setTimeout(() => {
+      if (session === state.listenGeneration && state.awaiting) {
+        stopListening();
+        enterTapOnly();
+      }
+    }, 15000);
+  } catch {
+    if (session === state.listenGeneration) {
+      notice(t('tapOnly'));
+      enterTapOnly();
+    }
+  }
 }
 
 // ---------- chips ----------
@@ -331,23 +416,24 @@ async function speakQuestionThenListen(tok) {
   startAnswer(tok);
 }
 
-function startAnswer(tok) {
+function startAnswer(tok, scheduleSilence = true) {
   if (tok !== state.token) return;
   $('#readback').hidden = true;
   state.awaiting = 'answer';
   if (state.sample) { setTimeout(() => tok === state.token && onAnswer(t('sample')[state.step], 0.95), 700); return; }
   if (state.voiceMode === 'none' || state.tapOnly) return;
   listen('answer', onAnswer);
-  startSilenceTimers(async () => {
+  if (scheduleSilence) startSilenceTimers(async () => {
     state.awaiting = null; stopListening();
     await speak(t('q')[state.step]);
-    if (tok === state.token) startAnswer(tok);
+    if (tok === state.token) startAnswer(tok, false);
   });
 }
 
 async function onAnswer(text, conf, typed = false) {
   const tok = state.token;
   state.awaiting = null; clearSilence();
+  if (typed) stopListening();
   const found = detectSignals(text);
   const words = String(text).trim().split(/\s+/).filter(Boolean).length;
   const lowConf = conf > 0 && conf < 0.6;                // conf 0 means "not reported", not "bad"
@@ -377,7 +463,7 @@ async function onAnswer(text, conf, typed = false) {
   askYesNo(tok);
 }
 
-function askYesNo(tok, attempt = 0) {
+function askYesNo(tok, attempt = 0, scheduleSilence = true) {
   state.awaiting = 'yesno';
   if (state.sample) { setTimeout(() => tok === state.token && confirmYes(), 900); return; }
   if (state.voiceMode === 'none') return;
@@ -388,10 +474,10 @@ function askYesNo(tok, attempt = 0) {
     if (yn === 'no') return confirmNo();
     if (attempt < 1 && tok === state.token) { await speak(t('isRight')); return tok === state.token && askYesNo(tok, attempt + 1); }
   });
-  startSilenceTimers(async () => {
+  if (scheduleSilence) startSilenceTimers(async () => {
     state.awaiting = null; stopListening();
     await speak(`${t('heard')} ${state.pendingText}. ${t('isRight')}`);
-    if (tok === state.token) askYesNo(tok, 1);
+    if (tok === state.token) askYesNo(tok, 1, false);
   });
 }
 
@@ -439,10 +525,34 @@ function allSignals() {
 
 function normalizePhone(raw) {
   const d = String(raw || '').replace(/\D/g, '');
-  if (d.length === 10) return '91' + d;
-  if (d.length === 12 && d.startsWith('91')) return d;
-  if (d.length === 11 && d.startsWith('0')) return '91' + d.slice(1);
-  return null;
+  const intl = d.length === 10 ? '91' + d : d.length === 11 && d.startsWith('0') ? '91' + d.slice(1) : d;
+  return /^91[6-9]\d{9}$/.test(intl) ? intl : null;
+}
+
+function updateFamilyLink() {
+  const link = $('#alertFamily');
+  const num = normalizePhone(state.family);
+  if (!num) {
+    link.removeAttribute('href');
+    link.hidden = true;
+    return;
+  }
+  const stop = state.result?.verdict === 'STOP';
+  const labels = (state.result?.reasons || []).map((s) => t('signals')[s]);
+  const tpl = stop ? t('familyMsgStop') : t('familyMsgUnsure');
+  const msg = tpl.replace('{reasons}', labels.length ? labels.join('; ') : '-');
+  link.href = `https://wa.me/${num}?text=${encodeURIComponent(msg)}`;
+  link.hidden = false;
+}
+
+function persistFamilyNumber(raw) {
+  state.family = String(raw || '');
+  const normalized = normalizePhone(raw);
+  try {
+    if (normalized) localStorage.setItem('ruko:family', normalized);
+    else localStorage.removeItem('ruko:family');
+  } catch {}
+  return normalized;
 }
 
 async function showResult() {
@@ -468,10 +578,7 @@ async function showResult() {
   if (!labels.length) { const li = document.createElement('li'); li.textContent = t('whyNone'); list.appendChild(li); }
   labels.forEach((l) => { const li = document.createElement('li'); li.textContent = l; list.appendChild(li); });
 
-  const tpl = stop ? t('familyMsgStop') : t('familyMsgUnsure');
-  const msg = tpl.replace('{reasons}', labels.length ? labels.join('; ') : '-');
-  const num = normalizePhone(state.family);
-  $('#alertFamily').href = `https://wa.me/${num ?? ''}?text=${encodeURIComponent(msg)}`;
+  updateFamilyLink();
 
   try {
     localStorage.setItem('ruko:last', JSON.stringify({ verdict: r.verdict, at: new Date().toISOString() }));
@@ -508,6 +615,7 @@ function updateBanner() {
 
 function chooseLang(l) {
   state.lang = l;
+  try { localStorage.setItem('ruko:lang', l); } catch {}
   applyStaticText();
   show('screen-intro');
   showLastCheck();
@@ -528,17 +636,18 @@ function wire() {
   $('#langChip').onclick = () => { state.sample = false; show('screen-lang'); banner(''); };
   $('#sampleBtn').onclick = () => {
     state.sample = true;
-    state.family = $('#familyInput').value;
+    persistFamilyNumber($('#familyInput').value);
     state.micBlocked = false;
     askQuestion(0);
   };
   $('#startBtn').onclick = () => {
     updateBanner();
     state.sample = false;
-    state.family = $('#familyInput').value;
+    persistFamilyNumber($('#familyInput').value);
     state.micBlocked = false;
     askQuestion(0);
   };
+  $('#familyInput').oninput = (e) => persistFamilyNumber(e.target.value);
   $('#micBtn').onclick = () => {
     if (state.listening) { stopListening(); state.awaiting = null; return; }
     const mode = state.awaiting === 'yesno' ? 'yesno' : 'answer';
@@ -561,6 +670,8 @@ function wire() {
       num = normalizePhone(window.prompt(t('familyLabel'), '') || '');
       if (!num) { banner(t('numberInvalid')); return; }
       state.family = num;
+      $('#familyInput').value = num;
+      persistFamilyNumber(num);
     }
     location.href = `tel:+${num}`;
   };
@@ -568,6 +679,18 @@ function wire() {
 
 async function boot() {
   wire();
+  let hasSavedLang = false;
+  try {
+    const savedLang = localStorage.getItem('ruko:lang');
+    if (savedLang && LANGS[savedLang]) { state.lang = savedLang; hasSavedLang = true; }
+    const savedFamily = localStorage.getItem('ruko:family');
+    if (normalizePhone(savedFamily)) {
+      state.family = normalizePhone(savedFamily);
+      $('#familyInput').value = state.family;
+    } else {
+      localStorage.removeItem('ruko:family');
+    }
+  } catch {}
   try {
     const r = await fetch('/api/config');
     if (r.ok) state.cfg = await r.json();
@@ -575,7 +698,11 @@ async function boot() {
   if (!SR && state.cfg.stt_available) state.voiceMode = 'server';
   $('#sttStatus').textContent = `${state.cfg.stt_available ? T.en.sttReady : T.en.sttNotSet} · ${T.en.privacy}`;
   applyStaticText();
-  if (!SR && state.voiceMode === 'none') banner(T.en.chromeBanner);
+  if (hasSavedLang) {
+    show('screen-intro');
+    showLastCheck();
+    checkVoice().then((ok) => { state.voiceOK = ok; updateBanner(); });
+  } else if (!SR && state.voiceMode === 'none') banner(T.en.chromeBanner);
 }
 boot();
 

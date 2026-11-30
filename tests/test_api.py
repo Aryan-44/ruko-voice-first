@@ -38,6 +38,27 @@ def test_stt_rejects_bad_language(monkeypatch):
     assert r.status_code == 400
 
 
+def test_stt_rejects_invalid_audio(monkeypatch):
+    monkeypatch.setenv("SARVAM_API_KEY", "k")
+    assert c.post(
+        "/api/stt", files={"file": ("empty.webm", b"", "audio/webm")}, data={"language": "hi-IN"}
+    ).status_code == 400
+    assert c.post(
+        "/api/stt", files={"file": ("text.txt", b"not audio", "text/plain")}, data={"language": "hi-IN"}
+    ).status_code == 400
+
+
+def test_stt_rejects_oversized_audio(monkeypatch):
+    import app.main as m
+    monkeypatch.setenv("SARVAM_API_KEY", "k")
+    r = c.post(
+        "/api/stt",
+        files={"file": ("large.webm", b"x" * (m.MAX_AUDIO_BYTES + 1), "audio/webm")},
+        data={"language": "hi-IN"},
+    )
+    assert r.status_code == 413
+
+
 class _FakeResp:
     def __init__(self, status=200, payload=None):
         self.status_code = status
@@ -102,3 +123,19 @@ def test_stt_omits_model_unless_set(monkeypatch):
     r = c.post("/api/stt", files={"file": ("a.webm", b"123", "audio/webm")}, data={"language": "ta-IN"})
     assert r.status_code == 200 and r.json()["transcript"] == "ok"
     assert cap["kw"]["data"] == {"language_code": "ta-IN"}
+
+
+def test_stt_rejects_invalid_service_transcript(monkeypatch):
+    import app.main as m
+    monkeypatch.setenv("SARVAM_API_KEY", "k")
+    monkeypatch.setattr(m.httpx, "AsyncClient", _fake_client({}, _FakeResp(200, {"transcript": 7})))
+    r = c.post("/api/stt", files={"file": ("a.webm", b"123", "audio/webm")}, data={"language": "hi-IN"})
+    assert r.status_code == 502 and r.json()["detail"] == "invalid speech service response"
+
+
+def test_tts_rejects_invalid_service_response(monkeypatch):
+    import app.main as m
+    monkeypatch.setenv("SARVAM_API_KEY", "k")
+    monkeypatch.setattr(m.httpx, "AsyncClient", _fake_client({}, _FakeResp(200, {"audios": []})))
+    r = c.post("/api/tts", json={"text": "hello", "language": "en-IN"})
+    assert r.status_code == 502 and r.json()["detail"] == "no audio returned"

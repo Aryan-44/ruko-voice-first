@@ -12,6 +12,11 @@ test('English scam script -> STOP', () => {
   assert.ok(r.points >= 3);
 });
 test('OTP alone is an immediate STOP', () => assert.equal(v('He asked for my OTP'), 'STOP'));
+test('obviously negated OTP request is not a scam signal', () => {
+  assert.equal(analyze('They did not ask for my OTP').signals.has('otp'), false);
+  assert.equal(v('They did not ask for my OTP'), 'UNSURE');
+  assert.equal(v('They asked for my OTP'), 'STOP');
+});
 test('remote app alone is an immediate STOP', () => assert.equal(v('install AnyDesk on your phone'), 'STOP'));
 test('safe account is an immediate STOP and counts as money', () => {
   const r = analyze('transfer to the safe account');

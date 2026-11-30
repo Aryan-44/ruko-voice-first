@@ -36,7 +36,7 @@ const state = {
 };
 
 const t = (key, ...a) => {
-  const v = T[state.lang][key] ?? T.en[key];
+  const v = T[state.lang]?.[key] ?? T.en[key];
   return typeof v === 'function' ? v(...a) : v;
 };
 const code = () => LANGS[state.lang].code;
@@ -112,9 +112,14 @@ async function checkVoice() {
 function chime() {
   try {
     const ac = new (window.AudioContext || window.webkitAudioContext)();
-    const o = ac.createOscillator(); const g = ac.createGain();
-    o.frequency.value = 660; g.gain.value = 0.15;
-    o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + 0.25);
+    const o = ac.createOscillator();
+    const g = ac.createGain();
+    o.frequency.value = 660;
+    g.gain.value = 0.15;
+    o.connect(g);
+    g.connect(ac.destination);
+    o.start();
+    o.stop(ac.currentTime + 0.25);
   } catch {}
 }
 
@@ -124,7 +129,8 @@ async function speakServer(text) {
   let b64 = ttsCache.get(key);
   if (!b64) {
     const r = await fetch('/api/tts', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, language: code() }),
     });
     if (!r.ok) throw new Error(String(r.status));
@@ -146,7 +152,6 @@ function speak(text) {
   return new Promise(async (resolve) => {
     stopListening();
     if (!hasBrowserVoice()) {
-      // No on-device voice for this language: try the optional server voice, else a chime + written text.
       if (state.cfg.tts_available) {
         try { await speakServer(text); return resolve(); } catch { /* fall through to chime */ }
       }
@@ -154,8 +159,14 @@ function speak(text) {
       return resolve();
     }
     let done = false;
-    const fin = () => { if (done) return; done = true; clearTimeout(guard); state.speaking = false; resolve(); };
-    const guard = setTimeout(fin, Math.max(3500, text.length * 120)); // some browsers never fire onend
+    const fin = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(guard);
+      state.speaking = false;
+      resolve();
+    };
+    const guard = setTimeout(fin, Math.max(3500, text.length * 120));
     try {
       speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
@@ -163,10 +174,13 @@ function speak(text) {
       const v = voicesFor(code())[0];
       if (v) u.voice = v;
       u.rate = 0.88;
-      u.onend = fin; u.onerror = fin;
+      u.onend = fin;
+      u.onerror = fin;
       state.speaking = true;
       speechSynthesis.speak(u);
-    } catch { fin(); }
+    } catch {
+      fin();
+    }
   });
 }
 
@@ -180,11 +194,14 @@ function clearSilence() {
 function startSilenceTimers(repeatFn) {
   clearSilence();
   const tok = state.token;
-  // Keep the reminder, family prompt, and 15-second listening limit on one timeline.
-  state.timers.push(setTimeout(() => { if (tok === state.token && state.awaiting) repeatFn(); }, 6000));
-  state.timers.push(setTimeout(() => { if (tok === state.token) $('#callFamily').classList.add('pulse'); }, 12000));
   state.timers.push(setTimeout(() => {
-    if (tok === state.token && state.awaiting) {
+    if (tok === state.token && state.awaiting && !state.speaking) repeatFn();
+  }, 6000));
+  state.timers.push(setTimeout(() => {
+    if (tok === state.token && !state.speaking) $('#callFamily').classList.add('pulse');
+  }, 12000));
+  state.timers.push(setTimeout(() => {
+    if (tok === state.token && state.awaiting && !state.speaking) {
       stopListening();
       enterTapOnly();
     }
@@ -200,6 +217,8 @@ function setMic(on) {
 }
 
 let rec = null;
+let mediaStop = null;
+
 function stopListening() {
   state.listenGeneration++;
   state.processing = false;
@@ -211,11 +230,12 @@ function stopListening() {
     try { rec.abort(); } catch {}
     rec = null;
   }
-  if (mediaStop) { try { mediaStop(true); } catch {} }
+  if (mediaStop) {
+    try { mediaStop(true); } catch {}
+  }
   setMic(false);
 }
 
-let mediaStop = null;
 async function listenServer(onResult, ms, session) {
   let stream;
   try {
@@ -270,7 +290,8 @@ async function listenServer(onResult, ms, session) {
       if (mr.state !== 'inactive') mr.stop();
     };
     mediaStop = stop;
-    mr.start(); setMic(true);
+    mr.start();
+    setMic(true);
     state.listenTimer = setTimeout(() => {
       if (session === state.listenGeneration && mediaStop === stop) stop(false);
     }, Math.min(ms, 15000));
@@ -285,11 +306,22 @@ async function listenServer(onResult, ms, session) {
 }
 
 function listen(mode, onResult) {
-  if (state.voiceMode === 'none' || state.micBlocked || state.speaking || state.listening || state.processing || state.tapOnly && mode === 'answer') return;
+  if (
+    state.voiceMode === 'none' ||
+    state.micBlocked ||
+    state.speaking ||
+    state.listening ||
+    state.processing ||
+    (state.tapOnly && mode === 'answer')
+  ) {
+    return;
+  }
   stopListening();
   const session = state.listenGeneration;
   state.awaiting = mode;
-  if (state.voiceMode === 'server') return listenServer(onResult, mode === 'yesno' ? 3000 : 7000, session);
+  if (state.voiceMode === 'server') {
+    return listenServer(onResult, mode === 'yesno' ? 3000 : 7000, session);
+  }
   rec = new SR();
   rec.lang = code();
   rec.interimResults = false;
@@ -307,7 +339,9 @@ function listen(mode, onResult) {
   rec.onerror = (e) => {
     if (session !== state.listenGeneration) return;
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-      state.micBlocked = true; notice(t('micBlocked')); enterTapOnly();
+      state.micBlocked = true;
+      notice(t('micBlocked'));
+      enterTapOnly();
     } else if (e.error === 'network' || e.error === 'language-not-supported') {
       stopListening();
       if (state.cfg.stt_available) {
@@ -354,14 +388,18 @@ function renderChips() {
   wrap.innerHTML = '';
   for (const sig of STEP_SIGNALS[state.step]) {
     const b = document.createElement('button');
-    b.type = 'button'; b.className = 'chip'; b.dataset.signal = sig;
+    b.type = 'button';
+    b.className = 'chip';
+    b.dataset.signal = sig;
     b.setAttribute('aria-pressed', String(state.answers[state.step]?.has(sig) ?? false));
     b.textContent = t('signals')[sig];
     b.onclick = () => toggleChip(sig);
     wrap.appendChild(b);
   }
   const none = document.createElement('button');
-  none.type = 'button'; none.className = 'chip none'; none.dataset.signal = 'none';
+  none.type = 'button';
+  none.className = 'chip none';
+  none.dataset.signal = 'none';
   none.setAttribute('aria-pressed', String(state.noneChosen === true));
   none.textContent = t('none');
   none.onclick = () => toggleChip('none');
@@ -393,9 +431,14 @@ function setProgress() {
 
 async function askQuestion(step) {
   show('screen-q');
-  state.step = step; state.retries = 0; state.tapOnly = false; state.noneChosen = false;
+  state.step = step;
+  state.retries = 0;
+  state.tapOnly = false;
+  state.noneChosen = false;
   state.answers[step] = new Set();
-  state.pendingText = ''; state.pendingSignals = new Set(); state.awaiting = null;
+  state.pendingText = '';
+  state.pendingSignals = new Set();
+  state.awaiting = null;
   const tok = state.token;
   setProgress();
   $('#sampleBadge').hidden = !state.sample;
@@ -406,7 +449,8 @@ async function askQuestion(step) {
   $('#chips').classList.remove('emphasis');
   $('#typeInput').value = '';
   notice('');
-  renderChips(); updateNext();
+  renderChips();
+  updateNext();
   await speakQuestionThenListen(tok);
 }
 
@@ -420,24 +464,31 @@ function startAnswer(tok, scheduleSilence = true) {
   if (tok !== state.token) return;
   $('#readback').hidden = true;
   state.awaiting = 'answer';
-  if (state.sample) { setTimeout(() => tok === state.token && onAnswer(t('sample')[state.step], 0.95), 700); return; }
+  if (state.sample) {
+    setTimeout(() => tok === state.token && onAnswer(t('sample')[state.step], 0.95), 700);
+    return;
+  }
   if (state.voiceMode === 'none' || state.tapOnly) return;
   listen('answer', onAnswer);
-  if (scheduleSilence) startSilenceTimers(async () => {
-    state.awaiting = null; stopListening();
-    await speak(t('q')[state.step]);
-    if (tok === state.token) startAnswer(tok, false);
-  });
+  if (scheduleSilence) {
+    startSilenceTimers(async () => {
+      state.awaiting = null;
+      stopListening();
+      await speak(t('q')[state.step]);
+      if (tok === state.token) startAnswer(tok, false);
+    });
+  }
 }
 
 async function onAnswer(text, conf, typed = false) {
   const tok = state.token;
-  state.awaiting = null; clearSilence();
+  state.awaiting = null;
+  clearSilence();
   if (typed) stopListening();
   const found = detectSignals(text);
   const words = String(text).trim().split(/\s+/).filter(Boolean).length;
-  const lowConf = conf > 0 && conf < 0.6;                // conf 0 means "not reported", not "bad"
-  const tooShort = words < 3 && found.size === 0;         // 1-2 word answers are fine if we recognised a signal
+  const lowConf = conf > 0 && conf < 0.6;
+  const tooShort = words < 3 && found.size === 0;
   if (!typed && (lowConf || tooShort)) {
     state.retries++;
     if (state.retries >= 2) return enterTapOnly();
@@ -446,16 +497,17 @@ async function onAnswer(text, conf, typed = false) {
     return tok === state.token && startAnswer(tok);
   }
   if (typed) {
-    // Typed answers need no read-back: tick the matching boxes and let them press Next.
     const set = (state.answers[state.step] ??= new Set());
     found.forEach((s) => set.add(s));
     state.noneChosen = false;
-    renderChips(); updateNext();
+    renderChips();
+    updateNext();
     notice(found.size ? '' : t('tapOnly'));
     return;
   }
-  state.pendingText = text; state.pendingSignals = found;
-  $("#heardText").textContent = text.trim();
+  state.pendingText = text;
+  state.pendingSignals = found;
+  $('#heardText').textContent = text.trim();
   $('#readback').hidden = false;
   notice('');
   await speak(`${t('heard')} ${text}. ${t('isRight')}`);
@@ -465,20 +517,31 @@ async function onAnswer(text, conf, typed = false) {
 
 function askYesNo(tok, attempt = 0, scheduleSilence = true) {
   state.awaiting = 'yesno';
-  if (state.sample) { setTimeout(() => tok === state.token && confirmYes(), 900); return; }
+  if (state.sample) {
+    setTimeout(() => tok === state.token && confirmYes(), 900);
+    return;
+  }
   if (state.voiceMode === 'none') return;
   listen('yesno', async (text) => {
-    state.awaiting = null; clearSilence();
+    state.awaiting = null;
+    clearSilence();
     const yn = parseYesNo(text);
     if (yn === 'yes') return confirmYes();
     if (yn === 'no') return confirmNo();
-    if (attempt < 1 && tok === state.token) { await speak(t('isRight')); return tok === state.token && askYesNo(tok, attempt + 1); }
+    if (attempt < 1 && tok === state.token) {
+      await speak(t('isRight'));
+      return tok === state.token && askYesNo(tok, attempt + 1);
+    }
+    if (tok === state.token) enterTapOnly();
   });
-  if (scheduleSilence) startSilenceTimers(async () => {
-    state.awaiting = null; stopListening();
-    await speak(`${t('heard')} ${state.pendingText}. ${t('isRight')}`);
-    if (tok === state.token) askYesNo(tok, 1, false);
-  });
+  if (scheduleSilence) {
+    startSilenceTimers(async () => {
+      state.awaiting = null;
+      stopListening();
+      await speak(`${t('heard')} ${state.pendingText}. ${t('isRight')}`);
+      if (tok === state.token) askYesNo(tok, 1, false);
+    });
+  }
 }
 
 function confirmYes() {
@@ -490,9 +553,11 @@ function confirmYes() {
 
 async function confirmNo() {
   const tok = state.token;
-  stopListening(); clearSilence();
+  stopListening();
+  clearSilence();
   $('#readback').hidden = true;
-  state.pendingText = ''; state.pendingSignals = new Set();
+  state.pendingText = '';
+  state.pendingSignals = new Set();
   state.retries++;
   if (state.retries >= 2) return enterTapOnly();
   notice(t('retry'));
@@ -502,8 +567,10 @@ async function confirmNo() {
 
 async function enterTapOnly() {
   const tok = state.token;
-  state.tapOnly = true; state.awaiting = null;
-  stopListening(); clearSilence();
+  state.tapOnly = true;
+  state.awaiting = null;
+  stopListening();
+  clearSilence();
   $('#readback').hidden = true;
   $('#chips').classList.add('emphasis');
   notice(t('tapOnly'));
@@ -530,19 +597,27 @@ function normalizePhone(raw) {
 }
 
 function updateFamilyLink() {
+  const input = $('#familyInput');
   const link = $('#alertFamily');
-  const num = normalizePhone(state.family);
-  if (!num) {
-    link.removeAttribute('href');
+  if (!link) return;
+
+  const phone = normalizePhone(input ? input.value : state.family);
+
+  if (!phone) {
     link.hidden = true;
+    link.removeAttribute('href');
+    link.setAttribute('aria-hidden', 'true');
     return;
   }
-  const stop = state.result?.verdict === 'STOP';
-  const labels = (state.result?.reasons || []).map((s) => t('signals')[s]);
-  const tpl = stop ? t('familyMsgStop') : t('familyMsgUnsure');
-  const msg = tpl.replace('{reasons}', labels.length ? labels.join('; ') : '-');
-  link.href = `https://wa.me/${num}?text=${encodeURIComponent(msg)}`;
+
   link.hidden = false;
+  link.removeAttribute('aria-hidden');
+
+  const stop = state.result?.verdict === 'STOP';
+  const reasons = (state.result?.reasons || []).map((s) => t('signals')[s]);
+  const template = stop ? t('familyMsgStop') : t('familyMsgUnsure');
+  const message = template.replace('{reasons}', reasons.length ? reasons.join('; ') : '-');
+  link.href = `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
 }
 
 function persistFamilyNumber(raw) {
@@ -552,6 +627,7 @@ function persistFamilyNumber(raw) {
     if (normalized) localStorage.setItem('ruko:family', normalized);
     else localStorage.removeItem('ruko:family');
   } catch {}
+  updateFamilyLink();
   return normalized;
 }
 
@@ -575,8 +651,16 @@ async function showResult() {
   const list = $('#whyList');
   list.innerHTML = '';
   const labels = r.reasons.map((s) => t('signals')[s]);
-  if (!labels.length) { const li = document.createElement('li'); li.textContent = t('whyNone'); list.appendChild(li); }
-  labels.forEach((l) => { const li = document.createElement('li'); li.textContent = l; list.appendChild(li); });
+  if (!labels.length) {
+    const li = document.createElement('li');
+    li.textContent = t('whyNone');
+    list.appendChild(li);
+  }
+  labels.forEach((l) => {
+    const li = document.createElement('li');
+    li.textContent = l;
+    list.appendChild(li);
+  });
 
   updateFamilyLink();
 
@@ -605,10 +689,15 @@ function showLastCheck() {
 
 function updateBanner() {
   const b = $('#banner');
-  if (!SR && state.voiceMode !== 'server') { b.textContent = t('chromeBanner'); b.hidden = false; return; }
+  if (!SR && state.voiceMode !== 'server') {
+    b.textContent = t('chromeBanner');
+    b.hidden = false;
+    return;
+  }
   if (!hasBrowserVoice() && !state.cfg.tts_available) {
     b.textContent = `${t('noVoice')}  ${T.en.noVoiceHelp(LANGS[state.lang].label)}`;
-    b.hidden = false; return;
+    b.hidden = false;
+    return;
   }
   b.hidden = true;
 }
@@ -617,6 +706,7 @@ function chooseLang(l) {
   state.lang = l;
   try { localStorage.setItem('ruko:lang', l); } catch {}
   applyStaticText();
+  updateFamilyLink();
   show('screen-intro');
   showLastCheck();
   checkVoice().then((ok) => {
@@ -629,7 +719,9 @@ function wire() {
   const grid = $('#langGrid');
   for (const [k, v] of Object.entries(LANGS)) {
     const b = document.createElement('button');
-    b.type = 'button'; b.textContent = v.label; b.lang = v.code;
+    b.type = 'button';
+    b.textContent = v.label;
+    b.lang = v.code;
     b.onclick = () => chooseLang(k);
     grid.appendChild(b);
   }
@@ -651,8 +743,18 @@ function wire() {
   $('#micBtn').onclick = () => {
     if (state.listening) { stopListening(); state.awaiting = null; return; }
     const mode = state.awaiting === 'yesno' ? 'yesno' : 'answer';
-    state.tapOnly = false; $('#chips').classList.remove('emphasis');
-    listen(mode, mode === 'yesno' ? (txt) => { const y = parseYesNo(txt); y === 'yes' ? confirmYes() : y === 'no' ? confirmNo() : null; } : onAnswer);
+    state.tapOnly = false;
+    $('#chips').classList.remove('emphasis');
+    listen(
+      mode,
+      mode === 'yesno'
+        ? (txt) => {
+            const y = parseYesNo(txt);
+            if (y === 'yes') confirmYes();
+            else if (y === 'no') confirmNo();
+          }
+        : onAnswer
+    );
   };
   $('#replayBtn').onclick = () => { const tok = state.token; stopListening(); speakQuestionThenListen(tok); };
   $('#yesBtn').onclick = () => confirmYes();
@@ -660,7 +762,10 @@ function wire() {
   $('#typeForm').onsubmit = (e) => {
     e.preventDefault();
     const v = $('#typeInput').value.trim();
-    if (v) { onAnswer(v, 1, true); $('#typeInput').value = ''; }
+    if (v) {
+      onAnswer(v, 1, true);
+      $('#typeInput').value = '';
+    }
   };
   $('#nextBtn').onclick = () => advance();
   $('#againBtn').onclick = () => show('screen-intro');
@@ -684,9 +789,10 @@ async function boot() {
     const savedLang = localStorage.getItem('ruko:lang');
     if (savedLang && LANGS[savedLang]) { state.lang = savedLang; hasSavedLang = true; }
     const savedFamily = localStorage.getItem('ruko:family');
-    if (normalizePhone(savedFamily)) {
-      state.family = normalizePhone(savedFamily);
-      $('#familyInput').value = state.family;
+    const normalizedFamily = normalizePhone(savedFamily);
+    if (normalizedFamily) {
+      state.family = normalizedFamily;
+      $('#familyInput').value = normalizedFamily;
     } else {
       localStorage.removeItem('ruko:family');
     }
@@ -698,6 +804,7 @@ async function boot() {
   if (!SR && state.cfg.stt_available) state.voiceMode = 'server';
   $('#sttStatus').textContent = `${state.cfg.stt_available ? T.en.sttReady : T.en.sttNotSet} · ${T.en.privacy}`;
   applyStaticText();
+  updateFamilyLink();
   if (hasSavedLang) {
     show('screen-intro');
     showLastCheck();

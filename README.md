@@ -40,7 +40,7 @@ Copy `.env.example` to `.env` to enable two optional fallbacks. Without a key th
 Tap **"Try a sample scam (demo)"** on the start screen: a scripted scam plays through the real flow (questions, read-back, scoring, verdict) with no mic, in any language.
 
 ### It still works when voice fails
-Unclear speech (low confidence) → asked once more → then tap-only. Silence for 6 s → question repeats; 12 s → "Call my family" pulses.
+Unclear speech (low confidence) → asked once more → then tap-only. Silence for 6 s → question repeats; 12 s → "Call my family" pulses; at 15 s, listening stops and tap/type fallback is offered.
 Every question also has tap boxes and a typing field. No speech voice for the language → written text + a chime.
 Unsupported browser → "Please use Chrome for voice mode" banner, tap/type still works.
 
@@ -50,7 +50,7 @@ money demand · OTP/PIN/Aadhaar/card request · remote app/APK · stay on the vi
 Keywords are matched in native script **and** Latin spellings (Hinglish/Tenglish/Tanglish). Same words → same verdict, every time.
 
 ## Privacy
-No audio is stored by Ruko. Only the last verdict (STOP / NOT SURE + date) is saved in the browser's localStorage. The family number is kept in memory only.
+No audio or transcript is stored by Ruko. The last verdict (STOP / NOT SURE + date), selected language, and validated family mobile number are saved in the browser's localStorage on this device. Clear site data to remove them.
 In Chrome, speech recognition is performed by Chrome's own speech service (audio is sent to Google by the browser, not by Ruko).
 
 ## Tests

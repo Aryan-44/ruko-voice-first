@@ -32,6 +32,32 @@ export function normalize(text) {
 }
 
 const isLatin = (kw) => /^[a-z0-9 ]+$/.test(kw);
+const NEGATION = /\b(?:not|never|didn t|doesn t|don t|wasn t|weren t|no one|nobody)\b/;
+const ACTION = /\b(?:ask(?:ed)?|request(?:ed)?|demand(?:ed)?|share(?:d)?|tell|told|give|gave|send|sent|install(?:ed)?|transfer(?:red)?|move|want(?:ed)?|need(?:ed)?)\b/;
+const NEGATED_ACTION = new RegExp(`${NEGATION.source}\\s+(?:\\w+\\s+){0,1}${ACTION.source}\\s+(?:\\w+\\s+){0,3}$`);
+
+function hasPositiveMatch(text, matcher) {
+  const indexes = [];
+  if (typeof matcher === 'string') {
+    let from = 0;
+    while (true) {
+      const index = text.indexOf(matcher, from);
+      if (index < 0) break;
+      indexes.push(index);
+      from = index + 1;
+    }
+  } else {
+    for (const match of text.matchAll(new RegExp(matcher.source, matcher.flags + (matcher.flags.includes('g') ? '' : 'g')))) {
+      indexes.push(match.index);
+    }
+  }
+  return indexes.some((index) => {
+    const preceding = text.slice(0, index).split(' ').slice(-7).join(' ');
+    if (/\bnot only\b/.test(preceding)) return true;
+    if (/(?:^|\s)no(?:\s+\w+){0,1}\s*$/.test(preceding)) return false;
+    return !NEGATED_ACTION.test(preceding);
+  });
+}
 
 // Pre-compile every keyword once.
 const MATCHERS = Object.entries(KEYWORDS).map(([signal, langs]) => {
@@ -61,7 +87,7 @@ export function detectSignals(text) {
   if (!t) return found;
   for (const { signal, items } of MATCHERS) {
     for (const it of items) {
-      if (typeof it === 'string' ? t.includes(it) : it.test(t)) {
+      if (hasPositiveMatch(t, it)) {
         found.add(signal);
         break;
       }

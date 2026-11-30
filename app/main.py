@@ -20,6 +20,7 @@ SARVAM_STT_URL = "https://api.sarvam.ai/speech-to-text"
 SARVAM_TTS_URL = "https://api.sarvam.ai/text-to-speech"
 MAX_TTS_CHARS = 1200
 MAX_AUDIO_BYTES = 5 * 1024 * 1024
+MAX_TRANSCRIPT_CHARS = 5000
 ALLOWED_LANGS = {"hi-IN", "te-IN", "ta-IN", "en-IN"}
 
 app = FastAPI(title="Ruko", docs_url=None, redoc_url=None)
@@ -66,7 +67,9 @@ async def stt(file: UploadFile = File(...), language: str = Form("hi-IN")):
         raise HTTPException(status_code=503, detail="key not set")
     if language not in ALLOWED_LANGS:
         raise HTTPException(status_code=400, detail="unsupported language")
-    audio = await file.read()
+    if file.content_type and not file.content_type.startswith("audio/"):
+        raise HTTPException(status_code=400, detail="unsupported audio type")
+    audio = await file.read(MAX_AUDIO_BYTES + 1)
     if not audio:
         raise HTTPException(status_code=400, detail="empty audio")
     if len(audio) > MAX_AUDIO_BYTES:
@@ -76,14 +79,20 @@ async def stt(file: UploadFile = File(...), language: str = Form("hi-IN")):
             r = await client.post(
                 SARVAM_STT_URL,
                 headers={"api-subscription-key": key},
-                files={"file": (file.filename or "audio.webm", audio, file.content_type or "audio/webm")},
+                files={"file": ("clip.webm", audio, file.content_type or "audio/webm")},
                 data=_stt_form(language),
             )
     except httpx.HTTPError:
         raise HTTPException(status_code=502, detail="speech service unreachable")
     if r.status_code != 200:
         raise HTTPException(status_code=502, detail="speech service error")
-    return {"transcript": r.json().get("transcript", "")}
+    try:
+        transcript = r.json().get("transcript")
+    except (ValueError, AttributeError):
+        raise HTTPException(status_code=502, detail="invalid speech service response")
+    if not isinstance(transcript, str) or len(transcript) > MAX_TRANSCRIPT_CHARS:
+        raise HTTPException(status_code=502, detail="invalid speech service response")
+    return {"transcript": transcript}
 
 
 @app.post("/api/tts")
@@ -115,8 +124,11 @@ async def tts(req: TTSRequest):
         raise HTTPException(status_code=502, detail="speech service unreachable")
     if r.status_code != 200:
         raise HTTPException(status_code=502, detail="speech service error")
-    audios = r.json().get("audios") or []
-    if not audios:
+    try:
+        audios = r.json().get("audios")
+    except (ValueError, AttributeError):
+        raise HTTPException(status_code=502, detail="invalid speech service response")
+    if not isinstance(audios, list) or not audios or not isinstance(audios[0], str) or not audios[0]:
         raise HTTPException(status_code=502, detail="no audio returned")
     return {"audio": audios[0], "mime": "audio/wav"}
 

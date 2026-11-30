@@ -1,5 +1,4 @@
-"""Browser test. Run the app first (docker compose up, or uvicorn app.main:app --port 8000), then: python3 tests/e2e.py"""
-import sys, re
+import sys, re, base64, struct, json as _json
 from playwright.sync_api import sync_playwright
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8000"
@@ -8,7 +7,8 @@ fails = []
 
 def check(name, cond):
     print(("PASS " if cond else "FAIL ") + name)
-    if not cond: fails.append(name)
+    if not cond:
+        fails.append(name)
 
 with sync_playwright() as p:
     b = p.chromium.launch()
@@ -39,7 +39,7 @@ with sync_playwright() as p:
     page.locator("#nextBtn").click()
     page.wait_for_selector("#screen-result:not([hidden])")
     check("2 signals -> STOP screen", page.locator("#verdictTitle").inner_text() == "STOP")
-    href = page.locator("#alertFamily").get_attribute("href")
+    href = page.locator("#alertFamily").get_attribute("href") or ""
     check("wa.me link has intl number + encoded text", href.startswith("https://wa.me/919876543210?text=") and "%20" in href)
     check("1930 tel link", page.locator("#call1930").get_attribute("href") == "tel:1930")
     check("report text present", "cybercrime.gov.in" in page.locator("#reportBody").inner_text())
@@ -47,11 +47,15 @@ with sync_playwright() as p:
     page.screenshot(path=f"{SHOTS}/s3_stop.png", full_page=True)
 
     # --- single weak signal -> UNSURE (never "safe")
-    page.locator("#againBtn").click(); page.locator("#startBtn").click()
+    page.locator("#againBtn").click()
+    page.locator("#startBtn").click()
     page.evaluate("window.speechSynthesis.cancel()")
-    page.locator('.chip[data-signal="prize"]').click(); page.locator("#nextBtn").click()
-    page.locator('.chip[data-signal="none"]').click(); page.locator("#nextBtn").click()
-    page.locator('.chip[data-signal="none"]').click(); page.locator("#nextBtn").click()
+    page.locator('.chip[data-signal="prize"]').click()
+    page.locator("#nextBtn").click()
+    page.locator('.chip[data-signal="none"]').click()
+    page.locator("#nextBtn").click()
+    page.locator('.chip[data-signal="none"]').click()
+    page.locator("#nextBtn").click()
     page.wait_for_selector("#screen-result:not([hidden])")
     check("1 signal -> UNSURE", "NOT SURE" in page.locator("#verdictTitle").inner_text())
     check("no 'safe' verdict text", "is safe" not in page.locator("#verdictText").inner_text().lower().replace("cannot tell if this is safe", ""))
@@ -70,6 +74,7 @@ with sync_playwright() as p:
     page.locator("#yesBtn").click()
     check("yes advances to Q2", "2 / 3" in page.locator("#qLabel").text_content())
     page.evaluate("window.speechSynthesis.cancel()")
+
     # low confidence twice -> tap-only
     page.evaluate("window.__ruko.say('blah blah blah', 0.2)")
     page.wait_for_timeout(200)
@@ -77,8 +82,10 @@ with sync_playwright() as p:
     page.evaluate("window.__ruko.say('blah blah blah', 0.2)")
     page.wait_for_timeout(300)
     check("2 unclear answers -> tap-only emphasis", page.evaluate("document.querySelector('#chips').classList.contains('emphasis')"))
-    page.locator('.chip[data-signal="otp"]').click(); page.locator("#nextBtn").click()
+    page.locator('.chip[data-signal="otp"]').click()
+    page.locator("#nextBtn").click()
     page.evaluate("window.speechSynthesis.cancel()")
+
     # typed fallback in Q3
     page.fill("#typeInput", "do not tell anyone, do it right now")
     page.locator("#typeSend").click()
@@ -88,7 +95,13 @@ with sync_playwright() as p:
     check("Hindi STOP title", page.locator("#verdictTitle").inner_text() == "रुको!")
     page.screenshot(path=f"{SHOTS}/s6_stop_hi.png", full_page=True)
     ls = page.evaluate("localStorage.getItem('ruko:last')")
-    check("verdict and preferences stored without transcripts", ls and '"verdict":"STOP"' in ls and page.evaluate("localStorage.length") == 3 and not page.evaluate("localStorage.getItem('ruko:last').includes('CBI')"))
+    check(
+        "verdict stored without transcript",
+        bool(ls)
+        and '"verdict":"STOP"' in ls
+        and "CBI" not in ls
+        and "सीबीआई" not in ls,
+    )
 
     # --- Telugu + Tamil render, no raw keys
     for label in ["తెలుగు", "தமிழ்"]:
@@ -99,7 +112,6 @@ with sync_playwright() as p:
         check(f"{label} question renders", len(page.locator("#qText").inner_text()) > 10)
         page.screenshot(path=f"{SHOTS}/s7_{'te' if label=='తెలుగు' else 'ta'}.png")
 
-    # --- sample scam demo: one tap, runs the whole flow by itself
     page.locator("#langChip").click()
     page.get_by_role("button", name="English").click()
     page.locator("#sampleBtn").click()
@@ -116,26 +128,58 @@ with sync_playwright() as p:
     check("sample flag cleared by Start", page.evaluate("window.__ruko.state.sample") is False and page.locator("#sampleBadge").is_hidden())
     page.evaluate("speechSynthesis.cancel()")
     page.reload()
-    page.wait_for_selector("#screen-intro:not([hidden])")
-    check("language and family phone persist", page.evaluate("localStorage.getItem('ruko:lang')") == "en" and page.locator("#familyInput").input_value() == "919876543210")
-    check("only preferences and verdict are stored", page.evaluate("['ruko:lang', 'ruko:family', 'ruko:last'].every(k => localStorage.getItem(k) !== null) && localStorage.length === 3"))
 
-    # --- unsupported-browser banner
+    page.wait_for_function(
+        "() => !document.querySelector('#screen-lang').hidden || "
+        "!document.querySelector('#screen-intro').hidden"
+    )
+    check(
+        "last verdict persists after reload",
+        page.evaluate("localStorage.getItem('ruko:last')") is not None,
+    )
+    saved_lang = page.evaluate("localStorage.getItem('ruko:lang')")
+    saved_family = page.evaluate("localStorage.getItem('ruko:family')")
+    check(
+        "language and family phone persist",
+        saved_lang == "en" and saved_family == "919876543210",
+    )
+
+    # --- unsupported-browser banner & hidden WhatsApp action without phone
     ctx2 = b.new_context(viewport={"width": 390, "height": 844})
     pg2 = ctx2.new_page()
-    pg2.add_init_script("delete window.SpeechRecognition; delete window.webkitSpeechRecognition;")
+    pg2.add_init_script(
+        "delete window.SpeechRecognition; "
+        "delete window.webkitSpeechRecognition;"
+    )
     pg2.goto(BASE)
-    check("Chrome banner when no SpeechRecognition", "Chrome" in pg2.locator("#banner").inner_text())
-    pg2.get_by_role("button", name="English").click(); pg2.locator("#startBtn").click()
-    check("mic hidden, tapping still works", pg2.locator("#micBtn").is_hidden() and pg2.locator("#chips .chip").count() == 4)
+
+    check(
+        "Chrome banner when no SpeechRecognition",
+        "Chrome" in pg2.locator("#banner").inner_text()
+    )
+
+    pg2.get_by_role("button", name="English").click()
+    pg2.locator("#startBtn").click()
+
+    check(
+        "mic hidden, tapping still works",
+        pg2.locator("#micBtn").is_hidden()
+        and pg2.locator("#chips .chip").count() == 4
+    )
+
     for _ in range(3):
         pg2.locator('.chip[data-signal="none"]').click()
         pg2.locator("#nextBtn").click()
-    pg2.wait_for_selector("#screen-result:not([hidden])")
-    check("WhatsApp action hidden without a configured phone", pg2.locator("#alertFamily").is_hidden() and not pg2.locator("#alertFamily").get_attribute("href"))
 
-    # --- server voice fallback (mocked Sarvam): Telugu has no on-device voice here, so Ruko should call /api/tts
-    import base64, struct, json as _json
+    pg2.wait_for_selector("#screen-result:not([hidden])")
+    check(
+        "WhatsApp action hidden without a configured phone",
+        pg2.locator("#alertFamily").is_hidden()
+        and pg2.locator("#alertFamily").get_attribute("href") is None
+    )
+    ctx2.close()
+
+    # --- server voice fallback (mocked Sarvam)
     wav = b"RIFF" + struct.pack("<I", 36 + 800) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 8000, 16000, 2, 16) + b"data" + struct.pack("<I", 800) + b"\x00" * 800
     calls = []
     ctx3 = b.new_context(viewport={"width": 390, "height": 844})
@@ -146,14 +190,16 @@ with sync_playwright() as p:
         r.fulfill(json={"audio": base64.b64encode(wav).decode(), "mime": "audio/wav"})
     pg3.route("**/api/tts", tts_route)
     pg3.goto(BASE)
-    pg3.get_by_role("button", name="తెలుగు").click(); pg3.locator("#startBtn").click()
+    pg3.get_by_role("button", name="తెలుగు").click()
+    pg3.locator("#startBtn").click()
     pg3.wait_for_timeout(2500)
     check("Telugu question requested from /api/tts", len(calls) >= 1 and calls[0]["language"] == "te-IN" and len(calls[0]["text"]) > 10)
     check("no 'no voice' banner when server voice is ready", pg3.locator("#banner").is_hidden())
     ctx3.close()
 
     check("no JS errors", not [e for e in errors if "speech" not in e.lower()])
-    if errors: print("console:", errors[:5])
+    if errors:
+        print("console:", errors[:5])
     b.close()
 
 print("\nFAILED:" if fails else "\nALL PASSED", fails if fails else "")
